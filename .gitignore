@@ -12,3 +12,6 @@ xcuserdata/
 .swiftpm/
 .DS_Store
 GoogleService-Info.plist
+
+# Claude Code (local, per-user)
+.claude/settings.local.json
