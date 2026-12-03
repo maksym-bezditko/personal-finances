@@ -1,0 +1,66 @@
+rules_version = '2';
+
+// Deploy with: firebase deploy --only firestore:rules  (or paste into Firebase Console → Firestore → Rules)
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+
+    // Public profile, used to find friends by email.
+    match /users/{uid} {
+      allow read: if signedIn();
+      allow write: if signedIn() && me() == uid;
+
+      // Synced personal data (accounts, transactions, settings, secrets, …): owner only.
+      match /{collection}/{docId} {
+        allow read, write: if signedIn() && me() == uid;
+      }
+    }
+
+    // Document id: {fromUid}_{toUid}
+    match /friendRequests/{id} {
+      allow read: if signedIn() && (resource.data.fromUid == me() || resource.data.toUid == me());
+      allow create: if signedIn()
+        && request.resource.data.fromUid == me()
+        && request.resource.data.toUid != me()
+        && request.resource.data.status == 'pending'
+        && id == me() + '_' + request.resource.data.toUid;
+      // Recipient accepts/rejects; sender may only cancel (delete).
+      allow update: if signedIn() && resource.data.toUid == me()
+        && request.resource.data.status in ['accepted', 'rejected']
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'respondedAt']);
+      allow delete: if signedIn() && (resource.data.fromUid == me() || resource.data.toUid == me());
+    }
+
+    // Document id: sorted "{uidA}_{uidB}"; created by the person accepting a request.
+    match /friendships/{id} {
+      allow read, delete: if signedIn() && me() in resource.data.members;
+      allow create: if signedIn()
+        && me() in request.resource.data.members
+        && request.resource.data.members.size() == 2
+        && exists(/databases/$(database)/documents/friendRequests/$(request.resource.data.requestId))
+        && get(/databases/$(database)/documents/friendRequests/$(request.resource.data.requestId)).data.toUid == me();
+    }
+
+    match /sharedSplits/{id} {
+      allow read: if signedIn() && me() in resource.data.members;
+      allow create: if signedIn()
+        && request.resource.data.creatorUid == me()
+        && request.resource.data.status == 'pending'
+        && request.resource.data.members == [me(), request.resource.data.debtorUid]
+        && (
+          exists(/databases/$(database)/documents/friendships/$(me() + '_' + request.resource.data.debtorUid))
+          || exists(/databases/$(database)/documents/friendships/$(request.resource.data.debtorUid + '_' + me()))
+        );
+      // Debtor accepts/rejects; either side can mark it settled.
+      allow update: if signedIn() && me() in resource.data.members
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'respondedAt', 'settledAt'])
+        && (
+          (resource.data.debtorUid == me() && request.resource.data.status in ['accepted', 'rejected', 'settled'])
+          || (resource.data.creatorUid == me() && request.resource.data.status == 'settled')
+        );
+      allow delete: if signedIn() && resource.data.creatorUid == me();
+    }
+  }
+}
